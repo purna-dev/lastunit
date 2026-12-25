@@ -107,6 +107,32 @@ stateDiagram-v2
 
 Job state is independent of order state. A parked payment leaves its order in `paying`. A crash after a broker publish and before the relay commits may deliver the same job ID twice. A worker locks the pending row, applies its effect, marks the task done and schedules the next task in one transaction. The consumer acknowledges after that transaction finishes. The second delivery observes no pending work.
 
+### How does a reviewed model become active?
+
+The training dataset is a complete snapshot. Preview sorts the records and compares them with the active dataset by order ID. It returns counts and the identities of the active model and proposed snapshot. It does not train or mutate the registry.
+
+```mermaid
+sequenceDiagram
+    participant UI as Console
+    participant API as PredictOps
+    participant DB as PostgreSQL
+    UI->>API: Preview spreadsheet
+    API->>DB: Read active snapshot and matching version
+    DB-->>API: Version, rows, possible reuse
+    API-->>UI: Row counts, base version, fingerprint
+    UI->>API: Submit file with review values
+    API->>DB: Lock registry and read active version
+    alt Active version or fingerprint changed
+        API-->>UI: 409, review again
+    else Matches review
+        API->>DB: Reuse model or save fitted parameters
+        API->>DB: Switch active version and commit
+        API-->>UI: Version and reuse flag
+    end
+```
+
+Manual rollback takes the same registry lock. Concurrent predictions read the parameters and version together and record the version they actually used. Training runs synchronously on at most 5,000 rows. A larger workload would need asynchronous training, evaluation gates and a short promotion transaction.
+
 ## 4. Capacity and limits
 
 The target of 10,000 attempts over ten seconds is an average of 1,000 requests per second. The [observed local run](../README.md#test-results-and-limits) fell short. To investigate, compare single-sale traffic with requests spread over many sale IDs. Track p95 latency, database lock waits, API pool wait time, server CPU and the count invariant together. A faster run that drops requests or allocates extra units fails.

@@ -39,6 +39,8 @@ export type Model = {
   source: string;
   active: boolean;
   predictions: number;
+  mean_risk: number | null;
+  pipeline: string;
   metrics: {
     rows: number;
     f1: number;
@@ -47,6 +49,15 @@ export type Model = {
     train: number;
     test: number;
   };
+};
+export type SnapshotReview = {
+  base_version: number;
+  fingerprint: string;
+  reuse: number | null;
+  added: number;
+  updated: number;
+  removed: number;
+  unchanged: number;
 };
 export type Score = {
   version: number;

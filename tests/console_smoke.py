@@ -71,8 +71,35 @@ def walkthrough(browser, width):
         tab.get_by_label("Training file").set_input_files(
             {"name": "orders.csv", "mimeType": "text/csv", "buffer": data}
         )
-        click("Train model")
+        click("Preview changes")
+        visible("0 added · 0 updated · 0 removed · 720 unchanged")
+        click("Reuse model v1")
         visible("Reused existing model v1")
+        rows = data.decode().splitlines()
+        changed = rows[1].split(",")
+        changed[2] = str(width // 10)
+        rows[1] = ",".join(changed)
+        tab.get_by_label("Training file").set_input_files(
+            {
+                "name": "updated.csv",
+                "mimeType": "text/csv",
+                "buffer": "\n".join(rows).encode(),
+            }
+        )
+        click("Preview changes")
+        visible("0 added · 1 updated · 0 removed · 719 unchanged")
+        fits()
+        click("Train model")
+        expect(tab.get_by_text("Trained model v", exact=False)).to_be_visible()
+        click("Estimate risk")
+        visible("Distance")
+        tab.locator("tbody tr").filter(
+            has=tab.get_by_text("v1", exact=True)
+        ).get_by_role("button", name="Activate").click()
+        visible("Activated model v1")
+        click("Estimate risk")
+        visible("Distance")
+        fits()
         assert not errors, errors
         print(f"Passed at {width}px")
     finally:

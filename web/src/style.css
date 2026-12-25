@@ -584,6 +584,16 @@ details p,
 .inline button {
   white-space: nowrap;
 }
+.review {
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: 12px;
+  background: #eff5f0;
+  font-size: 14px;
+}
+.review p {
+  margin-top: 6px;
+}
 .effect {
   display: grid;
   grid-template-columns: 126px auto 55px;

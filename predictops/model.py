@@ -30,6 +30,10 @@ PIPELINE = hashlib.sha256(
 LIMIT = 2 * 1024 * 1024
 
 
+class StaleReview(Exception):
+    """The snapshot or the active model changed since preview."""
+
+
 def synthetic(n=720):
     rand = random.Random(71)
     rows = []
@@ -80,6 +84,8 @@ def extract(buf, ext):
             io.BytesIO(buf), read_only=True, data_only=False, keep_links=False
         )
         try:
+            if (wb.worksheets[0].max_column or 0) > len(COLUMNS):
+                raise ValueError("Remove extra spreadsheet columns")
             yield from wb.worksheets[0].iter_rows(
                 max_col=len(COLUMNS) + 1, max_row=5002, values_only=True
             )
@@ -105,13 +111,13 @@ def parse(buf, ext):
         if len(row) != 7 or any(x is None for x in row):
             raise ValueError(f"Row {i + 1} has missing or extra fields")
         key = str(row[0]).strip()
-        if not key or len(key) > 64 or key in seen or key[0] in "=+-@":
+        if not key or len(key) > 64 or key in seen or key[0] in "=+-@" or "\x00" in key:
             raise ValueError(f"Invalid or duplicate order ID in row {i + 1}")
         seen.add(key)
         try:
             ts = datetime.fromisoformat(str(row[1]))
             stamp = ts.replace(tzinfo=ts.tzinfo or UTC).astimezone(UTC).isoformat()
-            x = [float(v) for v in row[2:6]]
+            x = [float(v) or 0.0 for v in row[2:6]]  # Normalize negative zero.
             if any(not lo <= v <= hi for v, (lo, hi) in zip(x, RANGES)) or str(
                 row[-1]
             ) not in ("0", "1"):
@@ -123,19 +129,21 @@ def parse(buf, ext):
         data.append([key, stamp, *x, int(row[-1])])
     if len(data) < 50:
         raise ValueError("At least 50 labelled rows required")
-    return sorted(data, key=lambda row: (row[1], row[0]))
+    data.sort(key=lambda row: (row[1], row[0]))
+    split = int(len(data) * 0.8)
+    if data[split - 1][1] == data[split][1]:
+        raise ValueError("Training and evaluation timestamps overlap at the 80% split")
+    if any(len({r[-1] for r in part}) < 2 for part in (data[:split], data[split:])):
+        raise ValueError(
+            "Include late and on-time examples in both chronological partitions"
+        )
+    return data
 
 
 def fit(data):
     split = int(len(data) * 0.8)
-    if data[split - 1][1] == data[split][1]:
-        raise ValueError("Training and evaluation timestamps overlap at the 80% split")
     x = np.array([r[2:6] for r in data])
     y = np.array([r[-1] for r in data])
-    if len(set(y[:split])) < 2 or len(set(y[split:])) < 2:
-        raise ValueError(
-            "Include late and on-time examples in both chronological partitions"
-        )
     scaler = StandardScaler().fit(x[:split])
     model = LogisticRegression(max_iter=500, random_state=1).fit(
         scaler.transform(x[:split]), y[:split]
@@ -161,13 +169,53 @@ def fit(data):
     }
 
 
-def train(buf, ext, source):
-    data = parse(buf, ext)
-    fingerprint = hashlib.sha256(
+def identity(data):
+    return hashlib.sha256(
         json.dumps([PIPELINE, data], separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def preview(data):
+    """Compare full snapshots by order ID. Expose counts, never historical rows."""
+    fingerprint = identity(data)
     with pool.connection() as db:
-        db.execute("SELECT pg_advisory_xact_lock(83804)")
+        current = db.execute(
+            """SELECT version,dataset,
+                  (SELECT version FROM ops.models WHERE fingerprint=%s) AS reuse
+               FROM ops.models JOIN ops.active USING(version)""",
+            (fingerprint,),
+        ).fetchone()
+    previous = {r[0]: r[1:] for r in current["dataset"]}
+    incoming = {r[0]: r[1:] for r in data}
+    shared = previous.keys() & incoming.keys()
+    updated = sum(previous[k] != incoming[k] for k in shared)
+    return {
+        "base_version": current["version"],
+        "fingerprint": fingerprint,
+        "reuse": current["reuse"],
+        "added": len(incoming) - len(shared),
+        "removed": len(previous) - len(shared),
+        "updated": updated,
+        "unchanged": len(shared) - updated,
+    }
+
+
+def lock_registry(db):
+    db.execute("SELECT pg_advisory_xact_lock(83804)")
+
+
+def train(data, source, base_version=None, reviewed=None):
+    fingerprint = identity(data)
+    with pool.connection() as db:
+        lock_registry(db)
+        active = db.execute("SELECT version FROM ops.active").fetchone()
+        if source == "Synthetic" and active:
+            # A different replica may have finished bootstrapping during startup.
+            return dict(active, skipped=True)
+        if (base_version is not None or reviewed is not None) and (
+            not active or active["version"] != base_version or fingerprint != reviewed
+        ):
+            raise StaleReview
         row = db.execute(
             "SELECT version FROM ops.models WHERE fingerprint=%s", (fingerprint,)
         ).fetchone()
@@ -191,6 +239,7 @@ def train(buf, ext, source):
 
 
 def activate(db, version):
+    # All writers, including manual rollbacks, take the registry lock first.
     db.execute(
         """INSERT INTO ops.active VALUES(true,%s)
               ON CONFLICT(singleton) DO UPDATE SET version=excluded.version""",

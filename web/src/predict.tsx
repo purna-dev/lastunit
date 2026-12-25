@@ -7,6 +7,7 @@ import {
   pct,
   type Explanation,
   type Model,
+  type SnapshotReview,
   type Score,
 } from "./api";
 
@@ -30,6 +31,7 @@ export function Predict({ external }: { external: boolean }) {
   const [answer, explain] = useState<Explanation>();
   const [question, ask] = useState("How could we reduce the delay risk?");
   const [file, upload] = useState<File>();
+  const [review, setReview] = useState<SnapshotReview>();
   const reset = () => {
     scored(undefined);
     explain(undefined);
@@ -59,6 +61,7 @@ export function Predict({ external }: { external: boolean }) {
                   {name}
                   <input
                     type="number"
+                    disabled={busy}
                     step="any"
                     min={min}
                     max={max}
@@ -155,11 +158,15 @@ export function Predict({ external }: { external: boolean }) {
         >
           <input
             aria-label="Runbook question"
+            disabled={busy}
             required
             minLength={2}
             maxLength={400}
             value={question}
-            onChange={(e) => ask(e.target.value)}
+            onChange={(e) => {
+              explain(undefined);
+              ask(e.target.value);
+            }}
           />
           <button disabled={busy || !active}>
             <Send size={15} />
@@ -227,8 +234,8 @@ export function Predict({ external }: { external: boolean }) {
           </div>
         )}
         <p className="hint">
-          Use de-identified data with the sample header. Uploading 50–5,000 rows
-          trains or reactivates that version for the workspace.
+          Choose a complete CSV or XLSX snapshot with 50–5,000 de-identified
+          rows. Preview changes by order ID before updating the active model.
         </p>
         <form
           className="inline"
@@ -238,8 +245,17 @@ export function Predict({ external }: { external: boolean }) {
               if (!file) return;
               const form = new FormData();
               form.append("file", file);
+              if (!review) {
+                setReview(await api<SnapshotReview>("models/preview", form));
+                return;
+              }
+              const params = new URLSearchParams({
+                base_version: String(review.base_version),
+                reviewed: review.fingerprint,
+              });
+              setReview(undefined);
               const response = await api<{ version: number; skipped: boolean }>(
-                "models/train",
+                "models/train?" + params,
                 form,
               );
               reset();
@@ -255,15 +271,41 @@ export function Predict({ external }: { external: boolean }) {
           <input
             type="file"
             required
+            disabled={busy}
             aria-label="Training file"
             accept=".xlsx,.csv"
-            onChange={(e) => upload(e.target.files?.[0])}
+            onChange={(e) => {
+              setReview(undefined);
+              upload(e.target.files?.[0]);
+            }}
           />
           <button disabled={busy || !file}>
             <Upload size={16} />
-            Train model
+            {busy && file
+              ? "Working…"
+              : !review
+                ? "Preview changes"
+                : review.reuse
+                  ? "Reuse model v" + review.reuse
+                  : "Train model"}
           </button>
         </form>
+        {review && (
+          <div className="review" role="status">
+            <b>Compared with model v{review.base_version}</b>
+            <p>
+              {review.added} added · {review.updated} updated · {review.removed}{" "}
+              removed · {review.unchanged} unchanged
+            </p>
+            <p className="hint">
+              {review.reuse
+                ? "This snapshot matches a saved version. Reuse it without training."
+                : "Training will activate a new version. Previous versions remain available."}
+              {review.removed > 0 &&
+                " Missing IDs will be excluded from this snapshot."}
+            </p>
+          </div>
+        )}
         <div className="table">
           <table>
             <thead>
@@ -273,6 +315,8 @@ export function Predict({ external }: { external: boolean }) {
                 <th>Rows</th>
                 <th>F1</th>
                 <th>Scores served</th>
+                <th>Mean risk</th>
+                <th>Pipeline</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -284,6 +328,8 @@ export function Predict({ external }: { external: boolean }) {
                   <td>{v.metrics.rows}</td>
                   <td>{pct(v.metrics.f1)}</td>
                   <td>{v.predictions}</td>
+                  <td>{v.mean_risk == null ? "—" : pct(v.mean_risk)}</td>
+                  <td className="mono">{v.pipeline}</td>
                   <td>
                     {v.active ? (
                       <span className="tag complete">Active</span>
@@ -294,6 +340,7 @@ export function Predict({ external }: { external: boolean }) {
                         onClick={() =>
                           run(async () => {
                             await api("models/" + v.version + "/activate", {});
+                            setReview(undefined);
                             reset();
                             await refresh();
                             return "Activated model v" + v.version;

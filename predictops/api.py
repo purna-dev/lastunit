@@ -33,7 +33,7 @@ def bootstrap():
         assistant.seed(db)
         exists = db.execute("SELECT version FROM ops.active").fetchone()
     if not exists:
-        model.train(model.sample().encode(), ".csv", "Synthetic")
+        model.train(model.parse(model.sample().encode(), ".csv"), "Synthetic")
 
 
 @router.get("")
@@ -54,13 +54,11 @@ def sample():
     )
 
 
-@router.post("/train")
-def train(file: UploadFile):
+def read_upload(file: UploadFile):
     try:
-        return model.train(
+        return model.parse(
             file.file.read(model.LIMIT + 1),
             Path(file.filename or "").suffix.lower(),
-            "Upload",
         )
     except (ValueError, UnicodeError) as exc:
         raise HTTPException(422, str(exc)[:130]) from None
@@ -79,9 +77,27 @@ def train(file: UploadFile):
         raise HTTPException(422, "Invalid spreadsheet") from None
 
 
+@router.post("/preview")
+def preview(file: UploadFile):
+    return model.preview(read_upload(file))
+
+
+@router.post("/train")
+def train(
+    file: UploadFile, base_version: int | None = None, reviewed: str | None = None
+):
+    try:
+        return model.train(read_upload(file), "Upload", base_version, reviewed)
+    except model.StaleReview:
+        raise HTTPException(
+            409, "The file or active model changed. Preview the changes again."
+        ) from None
+
+
 @router.post("/{version}/activate")
 def activate(version: int):
     with pool.connection() as db:
+        model.lock_registry(db)
         required(
             db.execute(
                 "SELECT version FROM ops.models WHERE version=%s", (version,)

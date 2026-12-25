@@ -370,3 +370,83 @@ def test_exact_lookup_beyond_ledger_window(api):
     assert len(recent) == 120 and all(r["id"] != old["id"] for r in recent)
     result = api.get(s, params={"buyer": "oldest"}).json()
     assert result["receipts"][0]["id"] == old["id"] and result["balanced"]
+
+
+def test_snapshot_review_and_stale_training(api):
+    def upload(path, data, **params):
+        return api.post(
+            "models/" + path, params=params, files={"file": ("orders.csv", data)}
+        )
+
+    def active():
+        return next(m for m in api.get("models").json() if m["active"])["version"]
+
+    before = active()
+    source = sample().splitlines()
+    unchanged = upload("preview", "\n".join([source[0], *reversed(source[1:])]))
+    assert unchanged.status_code == 200
+    assert unchanged.json()["reuse"] == before
+    assert unchanged.json()["unchanged"] == 720
+
+    # Replacing an ID removes one record and adds one. Editing its fields updates it.
+    source[1] = source[1].replace("D00000", "replacement")
+    cells = source[2].split(",")
+    cells[2] = "42"
+    source[2] = ",".join(cells)
+    changed = "\n".join(source)
+    comparison = upload("preview", changed).json()
+    assert [comparison[k] for k in ("added", "updated", "removed", "unchanged")] == [
+        1,
+        1,
+        1,
+        718,
+    ]
+    assert comparison["reuse"] is None and active() == before
+    review = {
+        "base_version": comparison["base_version"],
+        "reviewed": comparison["fingerprint"],
+    }
+    assert upload("train", sample(), **review).status_code == 409
+    assert active() == before
+
+    result = upload("train", changed, **review).json()
+    assert not result["skipped"] and active() == result["version"]
+    # A second open tab must not overwrite this operator's selection after a rollback.
+    stale = upload("preview", changed).json()
+    assert api.post(f"models/{before}/activate").status_code == 200
+    conflict = upload(
+        "train",
+        changed,
+        base_version=stale["base_version"],
+        reviewed=stale["fingerprint"],
+    )
+    assert conflict.status_code == 409 and active() == before
+    assert upload("preview", changed).json()["reuse"] == result["version"]
+
+
+def test_invalid_upload_never_activates(api):
+    start = api.get("models").json()
+    lines = sample().splitlines()
+    one_class = "\n".join([lines[0], *(r.rsplit(",", 1)[0] + ",0" for r in lines[1:])])
+    bad_id = sample().replace("D00000", "bad\x00id")
+    for data in (bad_id, one_class, b"hi", b"f" * (2 * 1024 * 1024 + 1)):
+        for route in ("preview", "train"):
+            reply = api.post(f"models/{route}", files={"file": ("orders.csv", data)})
+            assert reply.status_code == 422
+    assert api.get("models").json() == start
+
+
+def test_simultaneous_identical_uploads_create_one_version(api):
+    current = next(r["version"] for r in api.get("models").json() if r["active"])
+    data = sample().replace("D00000", "concurrent-version")
+    barrier = Barrier(4, timeout=12)
+
+    def train(_):
+        barrier.wait()
+        return api.post("models/train", files={"file": ("orders.csv", data)}).json()
+
+    with ThreadPoolExecutor(max_workers=4) as threads:
+        replies = list(threads.map(train, range(4)))
+    assert len({r["version"] for r in replies}) == 1
+    assert sum(not r["skipped"] for r in replies) == 1
+    assert api.post(f"models/{current}/activate").status_code == 200

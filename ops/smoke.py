@@ -64,4 +64,11 @@ def exercise_checkout():
 
 if __name__ == "__main__":
     exercise_checkout()
-    assert api("models")[0]["metrics"]["rows"] >= 50
+    model = next(m for m in api("models") if m["active"])
+    assert model["metrics"]["rows"] >= 50
+    prediction = api(
+        "models/predict",
+        {"distance_km": 19, "queue_depth": 35, "rain_mm": 8, "promised_min": 60},
+    )
+    assert prediction["version"] == model["version"] and 0 <= prediction["risk"] <= 1
+    print("Scored with active model", model["version"])

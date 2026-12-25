@@ -12,6 +12,8 @@ LastUnit is a public portfolio project built with **React, TypeScript, FastAPI a
 | [OrderFlow](orderflow/) | Lose a payment reply and replay a parked job | How can a retry succeed without a second charge? |
 | [PredictOps](predictops/) | Change a delivery promise and retrain from a spreadsheet | How do we avoid leakage and explain a prediction? |
 
+[Windows setup and 20-day learning plan](docs/learning.md) · [HLD and LLD](docs/architecture.md) · [Operations](docs/operations.md)
+
 ## Run it locally
 
 Start with the compact version on a laptop. Install Docker with Compose v2 and Git, then run these commands.
@@ -22,7 +24,7 @@ cd lastunit
 docker compose up --build -d --wait
 ```
 
-Open [the console](http://127.0.0.1:8000) or [the OpenAPI explorer](http://127.0.0.1:8000/docs). The first build downloads dependencies and trains a reproducible model on 720 synthetic orders. The console, API and static fonts share one origin. The database stays inside the Compose network.
+Open [the console](http://127.0.0.1:8000) or [the OpenAPI explorer](http://127.0.0.1:8000/docs). The first build downloads dependencies. On a fresh database, startup trains a reproducible model on 720 synthetic orders. The console, API and static fonts share one origin. The database stays inside the Compose network.
 
 ### Five-minute walkthrough
 
@@ -30,9 +32,9 @@ Open [the console](http://127.0.0.1:8000) or [the OpenAPI explorer](http://127.0
 2. In the ledger, select **Lost payment reply** and check out a held unit. **OrderFlow** shows the retry and a single charge. Go back, choose **Failure after payment** for another held unit and watch the refund restore one unit.
 3. Select **Payment outage** on a third hold. After three failed payment attempts, choose **Restore and replay**. A parked job deliberately retains stock until the operator resolves it.
 4. In **PredictOps**, estimate risk with the default inputs. Increase the delivery promise from 60 to 90 minutes and compare. Select **Ask** to inspect the retrieved runbooks.
-5. Download **Sample CSV** and upload it unchanged. The registry reuses the same model. Change one feature value and upload again. Compare held-out scores and activate the previous version.
+5. Download **Sample CSV**, select it and choose **Preview changes**. Reuse the existing model. Change one distance to 42 km, preview again and train. Compare held-out scores and activate the previous version.
 
-Stop with `docker compose down`. Data persists in a named volume. To practice from scratch, create a new sale. A new database is only necessary when changing the schema.
+Stop with `docker compose down`. Data persists in a named volume. To practice from scratch, create a new sale.
 
 ## Design
 
@@ -77,7 +79,7 @@ Local runs used two Uvicorn processes, PostgreSQL 16 and a fresh sale each time.
 | Original baseline | 10,000 | 32 | 100 | 9,900 | 0 | 31.47 s | 212.1 ms |
 | Sold-out check | 10,000 | 32 | 100 | 9,900 | 0 | 33.14 s | 285.9 ms |
 
-The stock equation held. The second run served **301.7 requests per second**. The sold-out check avoids waiting on a locked sale in a regression test. These shared-machine timings show no end-to-end throughput gain. The 1,000 requests per second goal remains open. This test had 32 requests in flight at a time. It does not establish capacity for 10,000 simultaneous connections.
+A separate back-to-back run with the same inputs took 36.84 s on the baseline and 35.67 s with the sold-out check. Both kept the stock balanced. The sold-out check avoids waiting on a locked sale in a regression test. These shared-machine timings do not establish a consistent end-to-end throughput gain. The 1,000 requests per second goal remains open. This test had 32 requests in flight at a time. It does not establish capacity for 10,000 simultaneous connections.
 
 Run a fresh local check inside the compact stack.
 
