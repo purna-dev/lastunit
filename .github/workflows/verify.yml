@@ -35,15 +35,14 @@ jobs:
     timeout-minutes: 16
     steps:
       - uses: actions/checkout@v5
-      - run: docker build -t lastunit:local .
       - name: Compact mode
         run: |
-          docker compose up --no-build --wait --wait-timeout 150
+          docker compose up --build -d --wait --wait-timeout 150
           docker compose exec -T api python ops/load.py --requests 100 --stock 10 --clients 8
           docker compose down
       - name: Distributed checkout through Nginx and RabbitMQ
         run: |
-          docker compose -f compose.yaml -f compose.distributed.yaml up --no-build --wait --wait-timeout 210
+          docker compose -f compose.yaml -f compose.distributed.yaml up --build -d --wait --wait-timeout 210
           python ops/smoke.py
       - name: Service logs
         if: failure()

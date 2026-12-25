@@ -1,5 +1,7 @@
 # LastUnit
 
+[![Verify LastUnit](https://github.com/purna-dev/lastunit/actions/workflows/verify.yml/badge.svg)](https://github.com/purna-dev/lastunit/actions/workflows/verify.yml)
+
 **What happens when 20 people try to buy the last 12 units?** Run a sale, break checkout on purpose, then inspect how the system recovers. A third project trains and evaluates a delivery-delay model against a labelled order history.
 
 LastUnit is a public portfolio project built with **React, TypeScript, FastAPI and PostgreSQL**. It runs as a small local stack or with separate workers behind a broker. Payments, notifications and sample data are simulated. No external model account is required.

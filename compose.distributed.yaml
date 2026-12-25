@@ -1,6 +1,7 @@
 # Merge with compose.yaml. Keep the same PostgreSQL data, stop the compact workers first.
 x-agent: &agent
   image: lastunit:local
+  pull_policy: never
   environment:
     DATABASE_URL: postgresql://demo:demo_local@db:5432/lastunit
     DB_POOL: "4"
@@ -17,6 +18,7 @@ services:
       REDIS_URL: redis://cache:6379/0
   replica:
     image: lastunit:local
+    pull_policy: never
     restart: unless-stopped
     depends_on:
       db:

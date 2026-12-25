@@ -1,7 +1,7 @@
 name: lastunit
 x-runtime: &runtime
   image: lastunit:local
-  build: .
+  pull_policy: never
   environment: &env
     DATABASE_URL: postgresql://demo:demo_local@db:5432/lastunit
     DB_POOL: "6"
@@ -26,6 +26,7 @@ services:
       retries: 25
   api:
     <<: *runtime
+    build: .
     environment:
       <<: *env
       OPERATOR_TOKEN: ${OPERATOR_TOKEN:-}
