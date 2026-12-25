@@ -87,11 +87,11 @@ def step(db, job):
             "SELECT sale FROM flash.holds WHERE id=%s", (order["hold"],)
         ).fetchone()["sale"]
         db.execute("SELECT id FROM flash.sales WHERE id=%s FOR UPDATE", (sale,))
-        expire(db, sale)
 
         def change(old, new):
             return db.execute(
                 """UPDATE flash.holds SET status=%s WHERE id=%s AND status=%s
+                              AND (status <> 'held' OR expires > clock_timestamp())
                               RETURNING id""",
                 (new, order["hold"], old),
             ).fetchone()
@@ -100,6 +100,7 @@ def step(db, job):
             if change("held", "processing"):
                 move("paying", "Unit locked for checkout", "pay")
             else:
+                expire(db, sale)
                 move("expired", "Hold expired or released before checkout", "notify")
         elif task == "ship":
             if scenario == "fulfilment_error":
@@ -118,13 +119,7 @@ def step(db, job):
     elif task == "pay":
         if scenario == "decline":
             move("releasing", "Payment declined", "release")
-        elif (
-            scenario == "outage"
-            and not db.execute(
-                "SELECT 1 FROM flow.timeline WHERE order_id=%s AND event='Operator replayed the parked task'",
-                (oid,),
-            ).fetchone()
-        ):
+        elif scenario == "outage" and job["replays"] == 0:
             return retry(db, job, "Simulated payment outage")
         else:
             # The ledger stands in for the provider's durable idempotency record.

@@ -4,7 +4,7 @@ OrderFlow coordinates inventory, simulated payments and a receipt inbox. The ord
 
 [Run the stack](../README.md#run-it-locally) · [Order trace](http://127.0.0.1:8000/#OrderFlow) · [Saga](saga.py) · [Workers](worker.py)
 
-## Try the five failure paths
+## Try all five checkout paths
 
 Reserve one fresh unit per scenario in FlashReserve. Select the scenario above the ledger, then click **Checkout** on a held receipt.
 
@@ -16,13 +16,13 @@ Reserve one fresh unit per scenario in FlashReserve. Select the scenario above t
 | `fulfilment_error` | A charge, a failed fulfilment and a refund | Available again |
 | `outage` | Three failed attempts, parked task, manual replay | Held until replay, then sold |
 
-**Recovery.** In the outage exercise, choose **Restore and replay** after the third failure. The button records the simulated operator intervention and requeues the same job. Replays on orders without parked work return 409.
+**Recovery.** In the outage exercise, open **Show parked orders**, select the order and choose **Restore and replay** after the third failure. The button increments a durable replay count and requeues the same job. The simulator reads that count to decide whether payments have recovered. Two simultaneous replays produce one success and one conflict. Replays on orders without parked work return 409.
 
 ## API contract
 
 Send `POST /api/v1/orders` with `{"hold":"<receipt UUID>","scenario":"lost_reply"}`. The HTTP 202 response acknowledges acceptance. The inventory worker can still reject an expired or released hold. A repeat of the same body returns the existing order. A different scenario on that receipt returns 409.
 
-`GET /api/v1/orders` lists the newest 50 orders. `GET /api/v1/orders/{id}` returns the saga, ledger, inventory state and attempts in one repeatable-read snapshot. `POST /api/v1/orders/{id}/replay` revives parked work. The current attempt counter resets on replay while the timeline preserves the earlier failures.
+`GET /api/v1/orders` lists the newest 50 orders. Add `?parked=true` to get the 50 oldest orders awaiting intervention, independently of recent traffic. The FlashReserve ledger also links each receipt to its order. `GET /api/v1/orders/{id}` returns the saga, ledger, inventory state, attempts, replay counts and demo inbox result in one repeatable-read snapshot. `POST /api/v1/orders/{id}/replay` revives parked work. The current attempt counter resets on replay while the timeline preserves the earlier failures.
 
 ## Failure boundaries
 
@@ -43,4 +43,4 @@ docker compose -f compose.yaml -f compose.distributed.yaml stop payments
 docker compose -f compose.yaml -f compose.distributed.yaml start payments
 ```
 
-Check the number of charges after recovery. The [automated smoke test](../ops/smoke.py) also checks the lost-reply and refund paths.
+Check the number of charges after recovery. The [automated smoke test](../ops/smoke.py) runs all five paths, resubmits each checkout, checks receipts and balances the sale. Run `python ops/smoke.py` with a fresh distributed stack.

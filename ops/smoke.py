@@ -12,35 +12,56 @@ def api(path, body=None):
         headers["Authorization"] = f"Bearer {token}"
     request = Request(
         "http://127.0.0.1:8080/api/v1/" + path,
-        data=json.dumps(body).encode() if body else None,
+        data=json.dumps(body).encode() if body is not None else None,
         headers=headers,
     )
     with urlopen(request, timeout=10) as response:
         return json.load(response)
 
 
-if __name__ == "__main__":
-    sale = "sales/" + api("sales", {"stock": 2})["id"]
-    for scenario, expected in [
-        ("lost_reply", "complete"),
-        ("fulfilment_error", "cancelled"),
+def wait_for(path, *, parked=False):
+    for _ in range(60):
+        trace = api(path)
+        if parked and any(j["state"] == "dead" for j in trace["jobs"]):
+            return trace
+        if trace["notification"] is not None:
+            assert not parked, trace
+            return trace
+        time.sleep(1)
+    raise SystemExit(f"Workflow timed out at {trace['status']}, jobs {trace['jobs']}")
+
+
+def exercise_checkout():
+    sale = "sales/" + api("sales", {"stock": 5})["id"]
+    for scenario, expected, ledger in [
+        ("success", "complete", ["charge"]),
+        ("decline", "cancelled", []),
+        ("lost_reply", "complete", ["charge"]),
+        ("fulfilment_error", "cancelled", ["charge", "refund"]),
+        ("outage", "complete", ["charge"]),
     ]:
         hold = api(sale + "/holds", {"buyer": scenario})
-        path = (
-            "orders/" + api("orders", {"hold": hold["id"], "scenario": scenario})["id"]
-        )
-        for _ in range(60):
-            trace = api(path)
-            if trace["timeline"][-1]["role"] == "notifications":
-                break
-            time.sleep(1)
-        else:
-            raise SystemExit(
-                f"Workflow timed out at {trace['status']}, jobs {trace['jobs']}"
-            )
-        assert trace["status"] == expected, trace
-        assert len(trace["ledger"]) == (1 if expected == "complete" else 2)
+        command = {"hold": hold["id"], "scenario": scenario}
+        oid = api("orders", command)["id"]
+        assert api("orders", command)["id"] == oid
+        path = "orders/" + oid
+        if scenario == "outage":
+            parked = wait_for(path, parked=True)
+            assert parked["inventory"] == "processing" and not parked["ledger"]
+            assert oid in {o["id"] for o in api("orders?parked=true")}
+            assert api(path + "/replay", {})["task"] == "pay"
+        trace = wait_for(path)
+        assert trace["notification"] == trace["status"] == expected, trace
+        assert [entry["kind"] for entry in trace["ledger"]] == ledger, trace
+        pay = next(job for job in trace["jobs"] if job["task"] == "pay")
+        assert pay["replays"] == int(scenario == "outage")
+        assert pay["attempts"] == (2 if scenario == "lost_reply" else 1)
+        assert api(sale + "?buyer=" + scenario)["receipts"][0]["order_id"] == oid
         print(scenario, expected)
     final = api(sale)
-    assert final["balanced"] and final["sold"] == 1 and final["available"] == 1
+    assert final["balanced"] and final["sold"] == 3 and final["available"] == 2
+
+
+if __name__ == "__main__":
+    exercise_checkout()
     assert api("models")[0]["metrics"]["rows"] >= 50

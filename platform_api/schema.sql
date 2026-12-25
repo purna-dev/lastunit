@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS flow.jobs (
   published_until timestamptz, UNIQUE(order_id,task)
 );
 CREATE INDEX IF NOT EXISTS job_schedule ON flow.jobs(next_run) WHERE state='pending';
+-- Existing Compose volumes can upgrade in place without losing their jobs.
+ALTER TABLE flow.jobs ADD COLUMN IF NOT EXISTS replays integer NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS parked_jobs ON flow.jobs(order_id) WHERE state='dead';
+CREATE INDEX IF NOT EXISTS recent_orders ON flow.orders(created DESC,id DESC);
 CREATE TABLE IF NOT EXISTS flow.timeline (
   seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   order_id uuid NOT NULL REFERENCES flow.orders(id),

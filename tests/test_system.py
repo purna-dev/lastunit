@@ -136,9 +136,20 @@ def test_saga(api, scenario, final, events, available):
     state = settle(api, oid)
     if scenario == "outage":
         assert any(j["state"] == "dead" for j in state["jobs"])
-        assert api.post("orders/" + oid + "/replay").status_code == 200
+        assert state["notification"] is None and state["inventory"] == "processing"
+        assert oid in [o["id"] for o in api.get("orders?parked=true").json()]
+        assert api.post(s + "/holds/" + h["id"] + "/release").status_code == 409
+        # Two operators replay at once. Only one wins the state transition.
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            replies = workers.map(
+                lambda _: api.post("orders/" + oid + "/replay"), range(2)
+            )
+            assert sorted(r.status_code for r in replies) == [200, 409]
         state = settle(api, oid)
+        assert next(j["replays"] for j in state["jobs"] if j["task"] == "pay") == 1
+        assert oid not in [o["id"] for o in api.get("orders?parked=true").json()]
     assert state["status"] == final
+    assert state["notification"] == final
     assert state["timeline"][-1]["role"] == "notifications"
     assert [r["kind"] for r in state["ledger"]] == events
     if scenario == "lost_reply":
@@ -150,6 +161,71 @@ def test_saga(api, scenario, final, events, available):
             "SELECT id FROM flow.jobs WHERE order_id=%s LIMIT 1", (oid,)
         ).fetchone()
     assert not handle(job["id"])
+
+
+def test_concurrent_checkout_one_order_one_charge(api):
+    s = sale(api)
+    hold = api.post(s + "/holds", json={"buyer": "retry"}).json()["id"]
+    barrier = Barrier(8, timeout=12)
+
+    def submit(_):
+        barrier.wait()
+        return api.post("orders", json={"hold": hold})
+
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        replies = list(workers.map(submit, range(8)))
+    assert all(r.status_code == 202 for r in replies)
+    ids = {r.json()["id"] for r in replies}
+    assert len(ids) == 1
+    assert (
+        api.post("orders", json={"hold": hold, "scenario": "decline"}).status_code
+        == 409
+    )
+    state = settle(api, ids.pop())
+    assert [j["task"] for j in state["jobs"]] == ["claim", "pay", "ship", "notify"]
+    assert [r["kind"] for r in state["ledger"]] == ["charge"]
+    assert state["notification"] == "complete"
+    assert api.get(s).json()["balanced"]
+
+
+@pytest.mark.skipif(
+    bool(os.getenv("LIVE_WORKERS")), reason="requires a paused claim worker"
+)
+def test_released_before_worker_claim(api):
+    s = sale(api)
+    hold = api.post(s + "/holds", json={"buyer": "changed-mind"}).json()["id"]
+    oid = api.post("orders", json={"hold": hold}).json()["id"]
+    assert api.post(f"{s}/holds/{hold}/release").status_code == 200
+    trace = settle(api, oid)
+    assert trace["notification"] == "expired" and trace["ledger"] == []
+    assert api.get(s).json()["available"] == 1
+
+
+@pytest.mark.skipif(
+    bool(os.getenv("LIVE_WORKERS")), reason="seeds archived orders for pagination"
+)
+def test_parked_order_stays_reachable_beyond_recent_list(api):
+    s = sale(api)
+    hold = api.post(s + "/holds", json={"buyer": "stuck"}).json()
+    oid = api.post("orders", json={"hold": hold["id"], "scenario": "outage"}).json()[
+        "id"
+    ]
+    settle(api, oid)
+    with pool.connection() as db:
+        db.execute(
+            """WITH more AS (
+                INSERT INTO flash.holds(sale,buyer,status,expires)
+                SELECT %s, 'recent-' || n, 'expired', now()
+                FROM generate_series(1,50) AS n RETURNING id
+            ) INSERT INTO flow.orders(hold,scenario,status)
+              SELECT id,'success','expired' FROM more""",
+            (hold["sale"],),
+        )
+    assert oid not in {o["id"] for o in api.get("orders").json()}
+    parked = api.get("orders?parked=true").json()
+    assert any(o["id"] == oid for o in parked) and all(o["stalled"] for o in parked)
+    assert api.post("orders/" + oid + "/replay").status_code == 200
+    assert settle(api, oid)["notification"] == "complete"
 
 
 def test_training_and_rollback(api):

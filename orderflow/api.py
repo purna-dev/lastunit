@@ -48,12 +48,16 @@ def submit(body: Checkout):
 
 
 @router.get("")
-def recent():
+def recent(parked: bool = False):
     with pool.connection() as db:
-        return db.execute("""SELECT o.*,h.buyer,s.name,s.id sale,
-          EXISTS(SELECT FROM flow.jobs j WHERE j.order_id=o.id AND j.state='dead') stalled
+        return db.execute(
+            """SELECT o.*,h.buyer,s.name,s.id sale, (p.order_id IS NOT NULL) stalled
           FROM flow.orders o JOIN flash.holds h ON h.id=o.hold JOIN flash.sales s ON s.id=h.sale
-          ORDER BY o.created DESC LIMIT 50""").fetchall()
+          LEFT JOIN (SELECT DISTINCT order_id FROM flow.jobs WHERE state='dead') p ON p.order_id=o.id
+          WHERE NOT %s OR p.order_id IS NOT NULL
+          ORDER BY CASE WHEN %s THEN o.created END ASC, o.created DESC, o.id DESC LIMIT 50""",
+            (parked, parked),
+        ).fetchall()
 
 
 @router.get("/{oid}")
@@ -62,8 +66,9 @@ def inspect(oid: UUID):
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         order = required(
             db.execute(
-                """SELECT o.*,h.buyer,h.status AS inventory,s.name,s.id sale
+                """SELECT o.*,h.buyer,h.status AS inventory,s.name,s.id sale,n.message AS notification
            FROM flow.orders o JOIN flash.holds h ON h.id=o.hold JOIN flash.sales s ON s.id=h.sale
+           LEFT JOIN flow.notifications n ON n.order_id=o.id
            WHERE o.id=%s""",
                 (oid,),
             ).fetchone()
@@ -76,7 +81,7 @@ def inspect(oid: UUID):
             (oid,),
         ).fetchall()
         order["jobs"] = db.execute(
-            "SELECT task,state,attempts FROM flow.jobs WHERE order_id=%s ORDER BY id",
+            "SELECT task,state,attempts,replays FROM flow.jobs WHERE order_id=%s ORDER BY id",
             (oid,),
         ).fetchall()
         return order
@@ -86,7 +91,7 @@ def inspect(oid: UUID):
 def replay(oid: UUID):
     with pool.connection() as db:
         updated = db.execute(
-            """UPDATE flow.jobs SET state='pending', attempts=0, next_run=now(),
+            """UPDATE flow.jobs SET state='pending', attempts=0, replays=replays+1, next_run=now(),
            published_until=NULL WHERE order_id=%s AND state='dead' RETURNING task""",
             (oid,),
         ).fetchone()

@@ -45,10 +45,10 @@ Run `python -m pytest -q` in the project root with the dependencies and pytest i
 
 - `python -m pytest -q -k consumer_waits` runs the early-delivery regression. A second connection tries to consume a job while the relay holds its row lock. It must wait and complete exactly once.
 - `python -m pytest -q -k saga` exercises every simulated checkout path.
-- With dedicated polling workers on a separate test database, set `LIVE_WORKERS=true` to run the tests against worker processes. The isolated publisher-lock test skips in this mode.
+- With dedicated polling workers on a separate test database, set `LIVE_WORKERS=true` to run the tests against worker processes. Three tests that require paused workers or isolated transaction control skip in this mode.
 - From `web`, `npm run build` runs TypeScript checks and writes the browser bundle to `dist`.
 - Optional browser test with a fresh compact stack at port 8000, demo auth off and no external LLM configured. Install Playwright with `python -m pip install playwright`, then run `python -m playwright install chromium` and `python tests/console_smoke.py`. This creates example orders and reactivates the sample model.
-- The [GitHub workflow](../.github/workflows/verify.yml) checks API contracts and runs container smoke tests for both modes. The distributed check enters through Nginx and waits for receipts after a lost reply and after a refund.
+- The [GitHub workflow](../.github/workflows/verify.yml) checks API contracts and runs container smoke tests for both modes. The distributed check enters through Nginx, repeats each checkout command and verifies the ledger, notification and inventory across all five scenarios.
 
 ## Environment
 

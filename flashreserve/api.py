@@ -161,7 +161,9 @@ def snapshot(
             count(*) FILTER (WHERE status='sold') sold,
             count(*) FILTER (WHERE status IN ('held','processing')) held,
             coalesce((SELECT json_agg(x) FROM
-              (SELECT id,buyer,status,expires,created FROM flash.holds WHERE sale=s.id
+              (SELECT id,buyer,status,expires,created,
+                (SELECT o.id FROM flow.orders o WHERE o.hold=receipt.id) AS order_id
+               FROM flash.holds receipt WHERE sale=s.id
               AND (%s::text IS NULL OR buyer=%s)
               ORDER BY created DESC, id DESC LIMIT 120) x),'[]') receipts
             FROM flash.sales s LEFT JOIN flash.holds h ON h.sale=s.id WHERE s.id=%s GROUP BY s.id""",

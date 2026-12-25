@@ -538,7 +538,14 @@ function Reserve({ openOrder }: { openOrder: (id: string) => void }) {
                         : "—"}
                     </td>
                     <td>
-                      {h.status === "held" ? (
+                      {h.order_id ? (
+                        <button
+                          className="link"
+                          onClick={() => openOrder(h.order_id!)}
+                        >
+                          View order <ArrowRight size={14} />
+                        </button>
+                      ) : h.status === "held" ? (
                         <div className="buttons">
                           <button
                             className="link"
@@ -596,7 +603,12 @@ function Reserve({ openOrder }: { openOrder: (id: string) => void }) {
   );
 }
 function Orders({ id, select }: { id: string; select: (id: string) => void }) {
-  const { data: list, error } = useLive<Order[]>("orders");
+  const [parked, showParked] = useState(false);
+  const {
+    data: list,
+    error,
+    refresh: reloadOrders,
+  } = useLive<Order[]>(parked ? "orders?parked=true" : "orders");
   const {
     data: o,
     error: problem,
@@ -611,17 +623,25 @@ function Orders({ id, select }: { id: string; select: (id: string) => void }) {
       <div className="grid orders">
         <section className="panel">
           <div className="line">
-            <h2>Recent orders</h2>
+            <h2>{parked ? "Parked orders" : "Recent orders"}</h2>
             <a className="link" href="#FlashReserve">
               New checkout
             </a>
           </div>
+          <button
+            className="link"
+            disabled={busy}
+            onClick={() => showParked(!parked)}
+          >
+            {parked ? "Show recent orders" : "Show parked orders"}
+          </button>
           {error && <p className="err">{error}</p>}
           <div className="stack">
             {list?.map((r) => (
               <button
                 key={r.id}
                 className={"record " + (id === r.id ? "selected" : "")}
+                disabled={busy}
                 onClick={() => select(r.id)}
               >
                 <div>
@@ -636,8 +656,12 @@ function Orders({ id, select }: { id: string; select: (id: string) => void }) {
               </button>
             ))}
           </div>
-          {!list?.length && (
-            <p>Reserve a unit in FlashReserve and choose Checkout.</p>
+          {list?.length === 0 && (
+            <p>
+              {parked
+                ? "No parked orders."
+                : "Reserve a unit in FlashReserve and choose Checkout."}
+            </p>
           )}
         </section>
         <section className="panel">
@@ -650,6 +674,11 @@ function Orders({ id, select }: { id: string; select: (id: string) => void }) {
               </div>
               <p>
                 {o.buyer} · {scenarios[o.scenario]}
+              </p>
+              <p className="hint">
+                {o.notification
+                  ? "Demo inbox · " + o.notification
+                  : "Receipt pending"}
               </p>
               <div className="stats">
                 <span>
@@ -686,7 +715,7 @@ function Orders({ id, select }: { id: string; select: (id: string) => void }) {
                   onClick={() =>
                     run(async () => {
                       await api("orders/" + o.id + "/replay", {});
-                      await refresh();
+                      await Promise.all([refresh(), reloadOrders()]);
                     })
                   }
                 >
@@ -700,6 +729,7 @@ function Orders({ id, select }: { id: string; select: (id: string) => void }) {
                 {o.jobs.map((j) => (
                   <p key={j.task}>
                     {j.task} · {j.attempts} · {j.state}
+                    {j.replays > 0 && " · replays " + j.replays}
                   </p>
                 ))}
               </details>

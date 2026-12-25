@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 export type Receipt = {
   id: string;
+  order_id: string | null;
   buyer: string;
   status: string;
   expires: string;
@@ -28,9 +29,10 @@ export type Order = {
 };
 export type Trace = Order & {
   inventory: string;
+  notification: string | null;
   timeline: { role: string; event: string; created: string }[];
   ledger: { kind: string }[];
-  jobs: { task: string; state: string; attempts: number }[];
+  jobs: { task: string; state: string; attempts: number; replays: number }[];
 };
 export type Model = {
   version: number;
