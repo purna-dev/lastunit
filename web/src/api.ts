@@ -1,0 +1,149 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+export type Receipt = {
+  id: string;
+  buyer: string;
+  status: string;
+  expires: string;
+};
+export type Sale = {
+  id: string;
+  name: string;
+  initial: number;
+  available: number;
+  held: number;
+  sold: number;
+  ttl: number;
+  balanced: boolean;
+  receipts: Receipt[];
+  server_time: string;
+};
+export type Order = {
+  id: string;
+  buyer: string;
+  status: string;
+  stalled: boolean;
+  name: string;
+  scenario: string;
+  created: string;
+};
+export type Trace = Order & {
+  inventory: string;
+  timeline: { role: string; event: string; created: string }[];
+  ledger: { kind: string }[];
+  jobs: { task: string; state: string; attempts: number }[];
+};
+export type Model = {
+  version: number;
+  source: string;
+  active: boolean;
+  predictions: number;
+  metrics: {
+    rows: number;
+    f1: number;
+    precision: number;
+    recall: number;
+    train: number;
+    test: number;
+  };
+};
+export type Score = {
+  version: number;
+  risk: number;
+  effects: Record<string, number>;
+};
+export type Explanation = {
+  mode: string;
+  answer: string;
+  references: { title: string; advice: string }[];
+  prediction: Score;
+};
+
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  raw = false,
+): Promise<T> {
+  const headers = new Headers();
+  const key = sessionStorage.getItem("lu-key");
+  if (key) headers.set("Authorization", "Bearer " + key);
+  const upload = body instanceof FormData;
+  if (body && !upload) headers.set("Content-Type", "application/json");
+  const r = await fetch(path === "/health" ? path : "/api/v1/" + path, {
+    headers,
+    method: body ? "POST" : "GET",
+    body: upload ? body : JSON.stringify(body),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!r.ok) {
+    const d = (await r.json().catch(() => ({}))).detail;
+    if (r.status === 401) window.dispatchEvent(new Event("need-key"));
+    throw Error(
+      typeof d === "string"
+        ? d
+        : d?.[0]?.msg || "Request failed (" + r.status + ")",
+    );
+  }
+  return raw ? ((await r.text()) as T) : r.json();
+}
+
+export function useLive<T>(path: string, ms = 1800) {
+  const [data, setData] = useState<T>();
+  const [error, setError] = useState("");
+  const tick = useRef(0);
+  const refresh = useCallback(async () => {
+    const n = ++tick.current;
+    if (!path) return;
+    try {
+      const d = await api<T>(path);
+      if (n === tick.current) {
+        setData(d);
+        setError("");
+      }
+    } catch (e) {
+      if (n === tick.current) setError((e as Error).message);
+    }
+  }, [path]);
+  useEffect(() => {
+    setData(undefined);
+    setError("");
+    refresh();
+    const id = ms
+      ? window.setInterval(() => {
+          if (!document.hidden) refresh();
+        }, ms)
+      : 0;
+    return () => {
+      clearInterval(id);
+      tick.current++;
+    };
+  }, [refresh, ms]);
+  return { data, error, refresh };
+}
+export const fmt = (time: string) => new Date(time).toLocaleTimeString("en-GB");
+export const pct = (num: number) => Math.round(num * 1000) / 10 + "%";
+export const scenarios: Record<string, string> = {
+  success: "Successful payment",
+  decline: "Card declined",
+  lost_reply: "Lost payment reply",
+  fulfilment_error: "Failure after payment",
+  outage: "Payment outage",
+};
+export function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [failed, setFailed] = useState(false);
+  const run = async (work: () => Promise<string | void>) => {
+    setBusy(true);
+    setNotice("");
+    setFailed(false);
+    try {
+      setNotice((await work()) || "");
+    } catch (e) {
+      setNotice((e as Error).message);
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, notice, failed, run };
+}

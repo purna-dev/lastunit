@@ -1,0 +1,224 @@
+"""End-to-end contracts against a fresh PostgreSQL database with pgvector."""
+
+import csv
+import io
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from threading import Barrier
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import Workbook
+
+from flashreserve.api import sweep
+from orderflow.saga import handle
+from orderflow.worker import poll
+from platform_api import main
+from platform_api.db import pool
+from predictops import assistant
+from predictops.model import sample
+
+
+@pytest.fixture(scope="session")
+def api():
+    with TestClient(main.app, base_url="http://testserver/api/v1/") as client:
+        yield client
+
+
+def sale(api, stock=1):
+    r = api.post("sales", json={"stock": stock})
+    assert r.status_code == 201, r.text
+    return "sales/" + r.json()["id"]
+
+
+def race(api, s, n, same=False):
+    barrier = Barrier(n, timeout=15)
+
+    def claim(i):
+        barrier.wait()
+        return api.post(
+            s + "/holds", json={"buyer": "alex" if same else "user" + str(i)}
+        )
+
+    with ThreadPoolExecutor(max_workers=n) as t:
+        return list(t.map(claim, range(n)))
+
+
+def test_contention(api):
+    s = sale(api, 3)
+    results = race(api, s, 20)
+    assert sum(r.status_code == 200 for r in results) == 3
+    assert sum(r.status_code == 409 for r in results) == 17
+    state = api.get(s).json()
+    assert state["balanced"] and state["available"] == 0 and state["held"] == 3
+
+
+def test_same_buyer(api):
+    s = sale(api)
+    rs = race(api, s, 8, True)
+    assert len({r.json()["id"] for r in rs}) == 1
+    assert api.get(s).json()["held"] == 1
+
+
+def test_validation(api):
+    assert api.post("sales", json={"stock": 0}).status_code == 422
+    assert api.post("orders", json={"hold": str(uuid4())}).status_code == 404
+    assert (
+        api.post("sales/" + str(uuid4()) + "/holds", json={"buyer": "a b"}).status_code
+        == 422
+    )
+
+
+def test_release(api):
+    s = sale(api)
+    h = api.post(s + "/holds", json={"buyer": "a"}).json()
+    for _ in range(2):
+        assert (
+            api.post(s + "/holds/" + h["id"] + "/release").json()["status"]
+            == "released"
+        )
+    assert api.get(s).json()["available"] == 1
+
+
+def test_expiry(api):
+    s = sale(api)
+    h = api.post(s + "/holds", json={"buyer": "a"}).json()
+    with pool.connection() as db:
+        db.execute(
+            "UPDATE flash.holds SET expires=now()-interval '1 second' WHERE id=%s",
+            (h["id"],),
+        )
+    sweep()
+    sweep()
+    assert api.get(s).json()["available"] == 1
+    oid = api.post("orders", json={"hold": h["id"]}).json()["id"]
+    settle(api, oid)
+    result = api.get("orders/" + oid).json()
+    assert result["status"] == "expired" and not result["ledger"]
+
+
+def settle(api, oid):
+    for _ in range(14):
+        # Advance scheduled retries without a real clock delay in unit runs.
+        if not os.getenv("LIVE_WORKERS"):
+            with pool.connection() as db:
+                db.execute(
+                    "UPDATE flow.jobs SET next_run=now() WHERE order_id=%s", (oid,)
+                )
+            poll()
+        else:
+            time.sleep(0.55)
+        state = api.get("orders/" + oid).json()
+        if all(j["state"] != "pending" for j in state["jobs"]):
+            return state
+    pytest.fail("Order did not settle")
+
+
+@pytest.mark.parametrize(
+    "scenario,final,events,available",
+    [
+        ("success", "complete", ["charge"], 0),
+        ("decline", "cancelled", [], 1),
+        ("lost_reply", "complete", ["charge"], 0),
+        ("fulfilment_error", "cancelled", ["charge", "refund"], 1),
+        ("outage", "complete", ["charge"], 0),
+    ],
+)
+def test_saga(api, scenario, final, events, available):
+    s = sale(api)
+    h = api.post(s + "/holds", json={"buyer": "asha"}).json()
+    body = {"hold": h["id"], "scenario": scenario}
+    oid = api.post("orders", json=body).json()["id"]
+    assert api.post("orders", json=body).json()["id"] == oid
+    state = settle(api, oid)
+    if scenario == "outage":
+        assert any(j["state"] == "dead" for j in state["jobs"])
+        assert api.post("orders/" + oid + "/replay").status_code == 200
+        state = settle(api, oid)
+    assert state["status"] == final
+    assert state["timeline"][-1]["role"] == "notifications"
+    assert [r["kind"] for r in state["ledger"]] == events
+    if scenario == "lost_reply":
+        assert next(j["attempts"] for j in state["jobs"] if j["task"] == "pay") == 2
+    state = api.get(s).json()
+    assert state["balanced"] and state["available"] == available
+    with pool.connection() as db:
+        job = db.execute(
+            "SELECT id FROM flow.jobs WHERE order_id=%s LIMIT 1", (oid,)
+        ).fetchone()
+    assert not handle(job["id"])
+
+
+def test_training_and_rollback(api):
+    old = next(m for m in api.get("models").json() if m["active"])
+    data = sample().splitlines()
+
+    def upload(buf, name="test.csv"):
+        return api.post("models/train", files={"file": (name, buf)})
+
+    assert upload("bad,header").status_code == 422
+    assert upload("\n".join(data + [data[-1]])).status_code == 422
+    assert upload("\n".join([data[0]] + data[:0:-1])).json()["skipped"]
+    rows = list(csv.reader(io.StringIO(sample())))
+    rows[1][2] = "33"
+    workbook = Workbook()
+    for row in rows:
+        workbook.active.append(row)
+    buf = BytesIO()
+    workbook.save(buf)
+    result = upload(buf.getvalue(), "test.xlsx").json()
+    assert not result["skipped"]
+    assert api.post(f"models/{old['version']}/activate").status_code == 200
+    assert (
+        next(m for m in api.get("models").json() if m["active"])["version"]
+        == old["version"]
+    )
+
+
+def test_inference_and_retrieval(api, monkeypatch):
+    body = {"distance_km": 23, "queue_depth": 45, "rain_mm": 15, "promised_min": 50}
+    a = api.post("models/predict", json=body).json()
+    assert 0 < a["risk"] <= 1 and len(a["effects"]) == 4
+    assert (
+        api.post("models/predict", json=dict(body, distance_km=-1)).status_code == 422
+    )
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    result = api.post(
+        "models/ask", json=dict(body, question="Why is the queue high?")
+    ).json()
+    assert result["mode"] == "local retrieval" and len(result["references"]) == 2
+    monkeypatch.setenv("LLM_MODEL", "mock")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:1")
+    fallback = api.post(
+        "models/ask", json=dict(body, question="What can change?")
+    ).json()
+    assert fallback["mode"] == "local fallback"
+
+    class Reply:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": "Check dispatch."}}]}
+
+    monkeypatch.setattr(assistant.httpx, "post", lambda *a, **kw: Reply())
+    llm = api.post("models/ask", json=dict(body, question="What can change?")).json()
+    assert llm["mode"] == "language model" and llm["answer"] == "Check dispatch."
+
+
+def test_access(api, monkeypatch):
+    monkeypatch.setattr(main, "KEY", "test-write")
+    monkeypatch.setattr(main, "VIEW", "test-view")
+    assert api.get("orders").status_code == 401
+    headers = {"Authorization": "Bearer test-view"}
+    assert api.get("orders", headers=headers).status_code == 200
+    assert api.post("sales", json={"stock": 1}, headers=headers).status_code == 403
+    assert (
+        api.post(
+            "sales", json={"stock": 1}, headers={"Authorization": "Bearer test-write"}
+        ).status_code
+        == 201
+    )
