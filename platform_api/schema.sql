@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS flash.holds (
   UNIQUE(sale,buyer)
 );
 CREATE INDEX IF NOT EXISTS due_holds ON flash.holds(expires) WHERE status='held';
+CREATE INDEX IF NOT EXISTS sale_expiry ON flash.holds(sale,expires) WHERE status='held';
+CREATE INDEX IF NOT EXISTS recent_sales ON flash.sales(created DESC,id DESC);
+CREATE INDEX IF NOT EXISTS sale_ledger ON flash.holds(sale,created DESC,id DESC);
 CREATE TABLE IF NOT EXISTS flow.orders (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   hold uuid NOT NULL UNIQUE REFERENCES flash.holds(id),

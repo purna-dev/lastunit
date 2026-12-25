@@ -70,13 +70,14 @@ docker compose -f compose.yaml -f compose.distributed.yaml down
 
 ## Test results and limits
 
-One local run against two Uvicorn processes, PostgreSQL 16 and a fresh sale yielded the following results. The HTTP client and server ran on the same machine. The run used a one-hour hold window and excluded Nginx, the UI and the checkout workers.
+Local runs used two Uvicorn processes, PostgreSQL 16 and a fresh sale each time. The HTTP client and server ran on the same machine. Each run used a one-hour hold window and excluded Nginx, the UI and the checkout workers.
 
-| Unique requests | Concurrent clients | Held | Sold out | Errors | Elapsed | p95 |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10,000 | 32 | 100 | 9,900 | 0 | 31.47 s | 212.1 ms |
+| Revision | Unique requests | Concurrent clients | Held | Sold out | Errors | Elapsed | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original baseline | 10,000 | 32 | 100 | 9,900 | 0 | 31.47 s | 212.1 ms |
+| Sold-out check | 10,000 | 32 | 100 | 9,900 | 0 | 33.14 s | 285.9 ms |
 
-The stock equation held. Measured throughput was **317.8 requests per second**. The 1,000 requests per second goal remains open. This test had 32 requests in flight at a time. It does not establish capacity for 10,000 simultaneous connections.
+The stock equation held. The second run served **301.7 requests per second**. The sold-out check avoids waiting on a locked sale in a regression test. These shared-machine timings show no end-to-end throughput gain. The 1,000 requests per second goal remains open. This test had 32 requests in flight at a time. It does not establish capacity for 10,000 simultaneous connections.
 
 Run a fresh local check inside the compact stack.
 

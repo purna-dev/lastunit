@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 
@@ -21,6 +21,15 @@ class Sale(BaseModel):
 
 class Claim(BaseModel):
     buyer: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,36}$")
+
+
+@router.get("")
+def recent():
+    with pool.connection() as db:
+        return db.execute(
+            """SELECT id,name,created FROM flash.sales
+               ORDER BY created DESC, id DESC LIMIT 20"""
+        ).fetchall()
 
 
 @router.post("", status_code=201)
@@ -58,6 +67,18 @@ def sweep():
 @router.post("/{sale}/holds")
 def reserve(sale: UUID, body: Claim):
     with pool.connection() as db:
+        # A single committed snapshot can reject a new buyer, never grant a unit.
+        # A concurrent release can be ordered after this read. Retries and due
+        # holds must take the locked path to reconcile the receipt and stock.
+        sold_out = db.execute(
+            """SELECT 1 FROM flash.sales s WHERE s.id=%s AND s.available=0
+               AND NOT EXISTS (SELECT FROM flash.holds WHERE sale=s.id AND buyer=%s)
+               AND NOT EXISTS (SELECT FROM flash.holds WHERE sale=s.id
+                 AND status='held' AND expires<=statement_timestamp())""",
+            (sale, body.buyer),
+        ).fetchone()
+        if sold_out:
+            raise HTTPException(409, "Sold out")
         s = required(
             db.execute(
                 "SELECT ttl FROM flash.sales WHERE id=%s FOR UPDATE", (sale,)
@@ -129,7 +150,9 @@ def description(db, sale):
 
 
 @router.get("/{sale}")
-def snapshot(sale: UUID):
+def snapshot(
+    sale: UUID, buyer: str | None = Query(None, pattern=r"^[a-zA-Z0-9_-]{1,36}$")
+):
     with pool.connection() as db:
         name = description(db, sale)
         info = required(
@@ -139,9 +162,10 @@ def snapshot(sale: UUID):
             count(*) FILTER (WHERE status IN ('held','processing')) held,
             coalesce((SELECT json_agg(x) FROM
               (SELECT id,buyer,status,expires,created FROM flash.holds WHERE sale=s.id
-              ORDER BY created DESC LIMIT 120) x),'[]') receipts
+              AND (%s::text IS NULL OR buyer=%s)
+              ORDER BY created DESC, id DESC LIMIT 120) x),'[]') receipts
             FROM flash.sales s LEFT JOIN flash.holds h ON h.sale=s.id WHERE s.id=%s GROUP BY s.id""",
-                (sale,),
+                (buyer, buyer, sale),
             ).fetchone()
         )
         return dict(

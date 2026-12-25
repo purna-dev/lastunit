@@ -193,18 +193,32 @@ function Reserve({ openOrder }: { openOrder: (id: string) => void }) {
   const [mode, setMode] = useState("success");
   const [editing, edit] = useState(!sale);
   const [sending, setSending] = useState(false);
+  const [filter, filterBy] = useState("");
+  const { data: sales, refresh: reloadSales } = useLive<
+    Pick<Sale, "id" | "name">[]
+  >("sales", 15000);
   const { busy, notice, run, failed } = useAction();
   const {
     data: s,
     error,
     refresh,
-  } = useLive<Sale>(sale ? "sales/" + sale : "", 1400);
+  } = useLive<Sale>(
+    sale
+      ? "sales/" + sale + (filter ? "?buyer=" + encodeURIComponent(filter) : "")
+      : "",
+    1400,
+  );
   const url = "sales/" + sale + "/holds";
+  function switchSale(id: string) {
+    localStorage.setItem("lu-sale", id);
+    setSale(id);
+    filterBy("");
+    edit(false);
+  }
   async function start() {
     const drop = await api<Sale>("sales", { name, stock: qty, ttl });
-    localStorage.setItem("lu-sale", drop.id);
-    setSale(drop.id);
-    edit(false);
+    switchSale(drop.id);
+    await reloadSales();
     return "Sale created. Try a reservation or run a race.";
   }
   async function burst() {
@@ -298,7 +312,11 @@ function Reserve({ openOrder }: { openOrder: (id: string) => void }) {
           <div className="line">
             <h2>{editing ? "Create a sale" : "Reserve stock"}</h2>
             {sale && (
-              <button className="link" onClick={() => edit(!editing)}>
+              <button
+                className="link"
+                disabled={busy}
+                onClick={() => edit(!editing)}
+              >
                 {editing ? (
                   "Back"
                 ) : (
@@ -399,6 +417,30 @@ function Reserve({ openOrder }: { openOrder: (id: string) => void }) {
               </p>
             </form>
           )}
+          {sales && sales.length > 0 && (
+            <label className="lower">
+              Recent sales
+              <select
+                disabled={busy}
+                value={sale}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  run(async () => switchSale(id));
+                }}
+              >
+                {!sales.some((item) => item.id === sale) && (
+                  <option disabled value={sale}>
+                    {sale ? "Current sale" : "Open a sale"}
+                  </option>
+                )}
+                {sales.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} · #{item.id.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {(error || notice) && (
             <p role="status" className={error || failed ? "err" : "result"}>
               {error || notice}
@@ -411,7 +453,10 @@ function Reserve({ openOrder }: { openOrder: (id: string) => void }) {
           <div>
             <h2>Reservation ledger</h2>
             <p className="hint">
-              Showing the latest 120 receipts. Processing units count as held.
+              {filter
+                ? "Showing the receipt for " + filter + "."
+                : "Showing the latest 120 receipts."}{" "}
+              Processing units count as held.
             </p>
           </div>
           <label className="select">
@@ -425,6 +470,39 @@ function Reserve({ openOrder }: { openOrder: (id: string) => void }) {
             </select>
           </label>
         </div>
+        {sale && (
+          <form
+            className="inline"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              filterBy(String(data.get("filter") || ""));
+            }}
+          >
+            <input
+              key={sale + filter}
+              aria-label="Find buyer"
+              name="filter"
+              placeholder="Find an exact buyer ID, including older receipts"
+              defaultValue={filter}
+              pattern="[A-Za-z0-9_\-]+"
+              maxLength={36}
+            />
+            <button disabled={busy} className="secondary">
+              Find receipt
+            </button>
+            {filter && (
+              <button
+                disabled={busy}
+                type="button"
+                className="link"
+                onClick={() => filterBy("")}
+              >
+                Show latest
+              </button>
+            )}
+          </form>
+        )}
         {receipts.length ? (
           <div className="table">
             <table>
@@ -503,11 +581,13 @@ function Reserve({ openOrder }: { openOrder: (id: string) => void }) {
         ) : (
           <div className="empty">
             <Activity />
-            <h3>No reservations yet</h3>
+            <h3>{filter ? "No matching receipt" : "No reservations yet"}</h3>
             <p>
-              {!s
-                ? "Start a sale to open the inventory."
-                : "Reserve one unit to see who holds it."}
+              {filter
+                ? "Check the exact buyer ID and sale."
+                : !s
+                  ? "Start a sale to open the inventory."
+                  : "Reserve one unit to see who holds it."}
             </p>
           </div>
         )}

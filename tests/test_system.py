@@ -250,3 +250,47 @@ def test_consumer_waits_for_relay_commit(api):
             )
         assert result.result(timeout=6) is True
     assert settle(api, oid)["status"] == "complete"
+
+
+def test_sold_out_does_not_queue_behind_sale_lock(api):
+    s = sale(api)
+    original = api.post(s + "/holds", json={"buyer": "first"}).json()
+    with ThreadPoolExecutor(max_workers=1) as threads, pool.connection() as db:
+        db.execute(
+            "SELECT id FROM flash.sales WHERE id=%s FOR UPDATE", (original["sale"],)
+        )
+        waiting = threads.submit(api.post, s + "/holds", json={"buyer": "next"})
+        assert waiting.result(timeout=3).status_code == 409
+    assert api.post(s + "/holds", json={"buyer": "first"}).json() == original
+
+
+def test_reclaim_without_sweeper_and_find_older_receipt(api):
+    s = sale(api)
+    old = api.post(s + "/holds", json={"buyer": "first"}).json()
+    with pool.connection() as db:
+        db.execute(
+            "UPDATE flash.holds SET expires=now()-interval '1 second' WHERE id=%s",
+            (old["id"],),
+        )
+    assert api.post(s + "/holds", json={"buyer": "next"}).status_code == 200
+    state = api.get(s, params={"buyer": "first"}).json()
+    assert [h["status"] for h in state["receipts"]] == ["expired"]
+    assert state["held"] == 1 and state["available"] == 0 and state["balanced"]
+    assert api.get(s, params={"buyer": "unknown"}).json()["receipts"] == []
+    assert api.get("sales").json()[0]["id"] == old["sale"]
+
+
+def test_exact_lookup_beyond_ledger_window(api):
+    s = sale(api)
+    old = api.post(s + "/holds", json={"buyer": "oldest"}).json()
+    with pool.connection() as db:
+        db.execute(
+            """INSERT INTO flash.holds (sale, buyer, status, expires)
+               SELECT %s, 'archive-' || n, 'released', now()
+               FROM generate_series(1,120) AS n""",
+            (old["sale"],),
+        )
+    recent = api.get(s).json()["receipts"]
+    assert len(recent) == 120 and all(r["id"] != old["id"] for r in recent)
+    result = api.get(s, params={"buyer": "oldest"}).json()
+    assert result["receipts"][0]["id"] == old["id"] and result["balanced"]

@@ -106,14 +106,18 @@ export function useLive<T>(path: string, ms = 1800) {
   useEffect(() => {
     setData(undefined);
     setError("");
-    refresh();
-    const id = ms
-      ? window.setInterval(() => {
-          if (!document.hidden) refresh();
-        }, ms)
-      : 0;
+    let stopped = false;
+    let timer = 0;
+    // Schedule after the previous poll finishes, even on slow connections.
+    // A fixed interval can discard every response when latency exceeds ms.
+    async function poll(first = false) {
+      if (first || !document.hidden) await refresh();
+      if (!stopped && ms) timer = window.setTimeout(poll, ms);
+    }
+    void poll(true);
     return () => {
-      clearInterval(id);
+      stopped = true;
+      clearTimeout(timer);
       tick.current++;
     };
   }, [refresh, ms]);
