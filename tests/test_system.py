@@ -222,3 +222,31 @@ def test_access(api, monkeypatch):
         ).status_code
         == 201
     )
+
+
+@pytest.mark.skipif(
+    bool(os.getenv("LIVE_WORKERS")), reason="isolates the relay's transaction"
+)
+def test_consumer_waits_for_relay_commit(api):
+    """A fast broker delivers while the outbox relay still holds a row lock."""
+    s = sale(api)
+    h = api.post(s + "/holds", json={"buyer": "early"}).json()
+    oid = api.post("orders", json={"hold": h["id"]}).json()["id"]
+    with ThreadPoolExecutor(max_workers=1) as threads:
+        with pool.connection() as relay:
+            row = relay.execute(
+                "SELECT id FROM flow.jobs WHERE order_id=%s FOR UPDATE", (oid,)
+            ).fetchone()
+            result = threads.submit(handle, row["id"], "inventory")
+            deadline = time.monotonic() + 5
+            while not result.done() and time.monotonic() < deadline:
+                if relay.execute(
+                    "SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))"
+                ).fetchone():
+                    break
+                time.sleep(0.02)
+            assert not result.done(), (
+                "worker skipped a job that the relay was publishing"
+            )
+        assert result.result(timeout=6) is True
+    assert settle(api, oid)["status"] == "complete"

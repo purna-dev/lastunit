@@ -46,10 +46,11 @@ def retry(db, job, reason):
 
 
 def handle(job_id, role=None):
+    # A delivered ID is specific. Wait for its publisher to commit before acknowledging it.
     with pool.connection() as db:
         job = db.execute(
             """SELECT * FROM flow.jobs WHERE id=%s AND state='pending'
-          AND next_run<=now() FOR UPDATE SKIP LOCKED""",
+          AND next_run<=now() FOR UPDATE""",
             (job_id,),
         ).fetchone()
         if not job or (role and job["role"] != role):

@@ -35,7 +35,9 @@ if __name__ == "__main__":
                 break
             time.sleep(1)
         else:
-            raise SystemExit("Broker workflow timed out")
+            raise SystemExit(
+                f"Workflow timed out at {trace['status']}, jobs {trace['jobs']}"
+            )
         assert trace["status"] == expected, trace
         assert len(trace["ledger"]) == (1 if expected == "complete" else 2)
         print(scenario, expected)
